@@ -12,3 +12,5 @@ team-tdd GitHub 지원 확인용 표본
 2. 개발 방식: [project-docs/guide/dev-workflow.md](project-docs/guide/dev-workflow.md) — 스텁 → 테스트 → 구현, 역할 세션
 3. 규칙: [CLAUDE.md](CLAUDE.md)
 4. 기준 문서 원본: [project-docs/specs/](project-docs/specs/README.md) 에 커밋한다
+
+표본 문서 변경(S5).
