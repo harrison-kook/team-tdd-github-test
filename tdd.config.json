@@ -30,7 +30,6 @@
           "postgres:16"
         ],
         "variables": {
-          "POSTGRES_DB": "order",
           "POSTGRES_USER": "app",
           "POSTGRES_PASSWORD": "$DB_PASSWORD"
         },
@@ -67,6 +66,26 @@
         ]
       },
       "ciImage": "node:26"
+    },
+    {
+      "name": "tools",
+      "preset": "js-vitest",
+      "dir": ".",
+      "main": [
+        "scripts/**"
+      ],
+      "test": [
+        "test/**"
+      ],
+      "testCommand": "node --test test/",
+      "buildCommand": "node --test test/",
+      "red": "node --test {each:{file}}",
+      "ciImage": "node:22"
     }
-  ]
+  ],
+  "ci": {
+    "variables": {
+      "POSTGRES_DB": "order"
+    }
+  }
 }

@@ -10,7 +10,8 @@
 //   - --red-only: 사람 리뷰 게이트(test: 커밋 직후, 구현 전)용. HEAD 가 test: 커밋이어야 하고, 마지막 구현 커밋 이후
 //     test: 커밋들(사이의 chore: 스텁 포함)이 더하거나 바꾼 테스트의 Red 만 확인한다. 커밋 규칙 검사는 그대로 한다.
 //   - --green: 마지막에 HEAD 에서 testCommand 가 통과하는지도 본다. 기준...HEAD 에서 바뀐 파일이 있는 프로필만(그 프로필 main·test glob,
-//     루트가 아닌 프로필은 dir 아래 파일, tdd.config.json 이 바뀌면 모두). --green-all 은 모든 프로필. --profile 이 있으면 그 프로필만.
+//     루트가 아닌 프로필은 dir 아래 파일, 루트 프로필은 어느 프로필에도 속하지 않는 파일(루트 빌드 파일 등), 옮긴 파일은 옛 경로도,
+//     tdd.config.json 이 바뀌면 모두). --green-all 은 모든 프로필(--green 과 함께 쓸 수 없다). --profile 이 있으면 그 프로필만.
 //   - --verbose: 명령 출력을 모두 보여 준다(기본은 요약).
 //   - 프로필 clean 은 Red checkout 마다·Green 전에, isolation.env 는 Red 단계 명령에, isolation.requirePaths·preflight 는 checkout 전 시작 점검에 쓴다.
 //   - 범위에 guard 가 있는 test 커밋(test(guard):, test(OR1,guard):)은 회귀 가드: Red 대상이 아니다(INFO).
@@ -32,8 +33,8 @@ const isGuard = (subject) => {
   const m = /^test\(([^)]*)\):/.exec(subject);
   return !!m && m[1].split(',').map((x) => x.trim()).includes('guard');
 };
-/** 주석 판정 기본 접두어(프로필 isolation.commentPrefixes 로 바꾼다) */
-const DEFAULT_COMMENT_PREFIXES = ['//', '/*', '*', '*/', '#', '--', '<!--', '-->'];
+/** 주석 판정 기본 접두어(프로필 isolation.commentPrefixes 로 바꾼다). "*" 로 시작하는 줄은 /* 블록 안일 때만 주석으로 센다. SQL 의 "--" 는 commentPrefixes 로 넣는다 */
+const DEFAULT_COMMENT_PREFIXES = ['//', '/*', '*/', '#', '<!--', '-->'];
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
 const lines = (s) => s.split(/\r?\n/).filter(Boolean);
@@ -59,15 +60,42 @@ function commentOnly(sha, file, profile) {
   } catch (e) {
     return false;
   }
+  // /* 블록 안 줄 번호(옛·새 파일). 기본 접두어일 때만 "*" 줄을 블록 안에서 주석으로 센다
+  const useBlock = prefixes === DEFAULT_COMMENT_PREFIXES;
+  const blockLines = (rev) => {
+    const inside = new Set();
+    if (!useBlock || !existsAt(rev, file)) return inside;
+    let open = false;
+    git('show', `${rev}:${file}`)
+      .split(/\r?\n/)
+      .forEach((raw, i) => {
+        const t = raw.trim();
+        if (open) inside.add(i + 1);
+        if (!open && t.startsWith('/*') && !t.includes('*/', 2)) open = true;
+        else if (open && t.includes('*/')) open = false;
+      });
+    return inside;
+  };
+  const oldBlock = blockLines(`${sha}^`);
+  const newBlock = blockLines(sha);
   let inHunk = false;
+  let oldNo = 0;
+  let newNo = 0;
   for (const l of diff.split(/\r?\n/)) {
-    if (l.startsWith('@@')) {
+    const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(l);
+    if (h) {
       inHunk = true;
+      oldNo = Number(h[1]);
+      newNo = Number(h[2]);
       continue;
     }
     if (!inHunk || !/^[+-]/.test(l)) continue;
+    const plus = l[0] === '+';
+    const no = plus ? newNo++ : oldNo++;
     const t = l.slice(1).trim();
-    if (t && !prefixes.some((x) => t.startsWith(x))) return false;
+    if (!t || prefixes.some((x) => t.startsWith(x))) continue;
+    if (useBlock && t.startsWith('*') && (plus ? newBlock : oldBlock).has(no)) continue;
+    return false;
   }
   return true;
 }
@@ -183,7 +211,7 @@ const partial = (sum) => (sum.skippedNames.length < sum.skipped ? ' (이름 일�
 function usage() {
   console.error('사용법: node check-test-isolation.cjs <기준 브랜치> [--profile <프로필 이름>] [--green | --green-all | --red-only] [--verbose]  (예: origin/<기본 브랜치>, CLAUDE.md 참고)');
   console.error('  --green    마지막에 HEAD 에서 바뀐 파일이 있는 프로필의 testCommand 가 통과하는지도 본다');
-  console.error('  --green-all  --green 과 같되 모든 프로필');
+  console.error('  --green-all  --green 과 같되 모든 프로필(--green 과 --green-all 은 함께 쓸 수 없다)');
   console.error('  --red-only HEAD 가 test: 커밋일 때(구현 전, 사람 리뷰 게이트) 마지막 구현 이후 새 테스트의 Red 만 확인한다');
   console.error('  --verbose  명령 출력을 모두 보여 준다(기본은 요약, 실패 때만 끝부분)');
   return 2;
@@ -198,15 +226,20 @@ function main() {
   };
   verbose = take('--verbose');
   const greenAll = take('--green-all');
-  const green = take('--green') || greenAll;
+  const greenOnly = take('--green');
+  const green = greenOnly || greenAll;
   const redOnly = take('--red-only');
-  if (redOnly && green) return usage();
+  if ((redOnly && green) || (greenOnly && greenAll)) return usage();
   const pi = args.indexOf('--profile');
   const onlyProfile = pi >= 0 ? args[pi + 1] : undefined;
   if (pi >= 0) args.splice(pi, 2);
   const base = args[0];
   if (!base || (pi >= 0 && !onlyProfile) || args.length > 1) return usage();
   const root = git('rev-parse', '--show-toplevel');
+  if (spawnSync('git', ['rev-parse', '--verify', '--quiet', `${base}^{commit}`], { stdio: 'ignore' }).status !== 0) {
+    console.error(`ERROR: 기준 ${base} 가 없습니다. 원격 저장소 연결(git remote -v)과 기본 브랜치 첫 push 를 확인하고 git fetch 뒤 다시 돌리세요.`);
+    return 2;
+  }
   let config;
   try {
     config = loadConfig(root);
@@ -345,12 +378,15 @@ function main() {
     if (onlyProfile) greenProfiles = config.profiles.filter((p) => p.name === onlyProfile);
     else if (greenAll) greenProfiles = config.profiles;
     else {
-      const changed = lines(git('-c', 'core.quotepath=false', 'diff', '--name-only', `${base}...HEAD`));
+      // --no-renames: 옮긴 파일은 옛 경로도 나오게(프로필 밖으로 옮겨도 옛 프로필이 바뀐 것)
+      const changed = lines(git('-c', 'core.quotepath=false', 'diff', '--no-renames', '--name-only', `${base}...HEAD`));
       const all = changed.includes(CONFIG_FILE);
-      const touches = (p) => {
-        const d = String(p.dir || '.').replace(/\\/g, '/').replace(/^\.\/|\/$/g, '');
-        return changed.some((f) => classify(f, config).profile === p || (d && d !== '.' && f.startsWith(d + '/')));
-      };
+      const dirOf = (p) => String(p.dir || '.').replace(/\\/g, '/').replace(/^\.\/|\/$/g, '');
+      const isRootDir = (p) => ['', '.'].includes(dirOf(p));
+      const inDir = (f, p) => !isRootDir(p) && f.startsWith(dirOf(p) + '/');
+      // 어느 프로필 glob 에도, 루트가 아닌 프로필 폴더에도 없는 파일(루트 pom.xml·package.json 등)은 루트 프로필 변경
+      const unclaimed = (f) => !classify(f, config).profile && !config.profiles.some((q) => inDir(f, q));
+      const touches = (p) => changed.some((f) => classify(f, config).profile === p || inDir(f, p) || (isRootDir(p) && unclaimed(f)));
       for (const p of config.profiles) {
         if (all || touches(p)) greenProfiles.push(p);
         else console.log(`INFO: [${p.name}] 바뀐 파일이 없어 Green 확인을 건너뜁니다(모든 프로필은 --green-all)`);
