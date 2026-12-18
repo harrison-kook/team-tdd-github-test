@@ -140,7 +140,7 @@ jobs:
       - name: "setup"
         run: "npm ci --no-audit --no-fund"
       - name: "빌드·테스트"
-        run: "node --test test/"
+        run: "node --test test/*.test.cjs"
   test-isolation-backend:
     if: "${{ github.event_name == 'pull_request' }}"
     runs-on: "ubuntu-latest"
