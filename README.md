@@ -14,3 +14,5 @@ team-tdd GitHub 지원 확인용 표본
 4. 기준 문서 원본: [project-docs/specs/](project-docs/specs/README.md) 에 커밋한다
 
 표본 문서 변경(S5).
+
+S7(c) 표본.
