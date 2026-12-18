@@ -15,6 +15,7 @@ concurrency:
   cancel-in-progress: true
 env:
   GIT_LFS_SKIP_SMUDGE: "1"
+  POSTGRES_DB: "order"
 jobs:
   changes:
     if: "${{ github.event_name == 'pull_request' }}"
@@ -22,6 +23,7 @@ jobs:
     outputs:
       backend: "${{ steps.changes.outputs.backend }}"
       web: "${{ steps.changes.outputs.web }}"
+      tools: "${{ steps.changes.outputs.tools }}"
     steps:
       - uses: "actions/checkout@v4"
         with:
@@ -32,12 +34,13 @@ jobs:
         name: "바뀐 프로필"
         env:
           BASE_REF: "${{ github.base_ref }}"
-          TDD_CHANGE_PATHS: "{\"backend\":[\"backend/**/*\",\"tdd.config.json\",\".github/workflows/team-tdd.yml\",\"backend/pom.xml\"],\"web\":[\"frontend/web/**/*\",\"tdd.config.json\",\".github/workflows/team-tdd.yml\",\"frontend/web/package-lock.json\"]}"
+          TDD_CHANGE_PATHS: "{\"backend\":[\"backend/**/*\",\"tdd.config.json\",\".github/workflows/team-tdd.yml\",\"backend/pom.xml\"],\"web\":[\"frontend/web/**/*\",\"tdd.config.json\",\".github/workflows/team-tdd.yml\",\"frontend/web/package-lock.json\"],\"tools\":[\"scripts/**/*\",\"test/**/*\",\"tdd.config.json\",\".github/workflows/team-tdd.yml\",\"package-lock.json\"]}"
+          TDD_ROOT_PROFILES: "[\"tools\"]"
         run: "node tools/tdd/changed-profiles.cjs \"origin/$BASE_REF\""
   backend:
     needs:
       - "changes"
-    if: "${{ always() && (github.event_name == 'push' || needs.changes.outputs.backend == 'true') }}"
+    if: "${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.backend == 'true') }}"
     runs-on: "ubuntu-latest"
     container:
       image: "maven:3.9-eclipse-temurin-17"
@@ -50,7 +53,6 @@ jobs:
           POSTGRES_PASSWORD: "${{ secrets.DB_PASSWORD }}"
         options: "--health-cmd \"pg_isready\" --health-interval 5s --health-timeout 5s --health-retries 20"
     env:
-      POSTGRES_DB: "order"
       POSTGRES_USER: "app"
       POSTGRES_PASSWORD: "${{ secrets.DB_PASSWORD }}"
     steps:
@@ -60,12 +62,14 @@ jobs:
         with:
           ref: "${{ github.event.pull_request.head.sha || github.sha }}"
           lfs: false
+          persist-credentials: false
       - name: "변수 설정"
         run: "echo \"MAVEN_OPTS=-Dmaven.repo.local=$GITHUB_WORKSPACE/backend/.m2/repository\" >> \"$GITHUB_ENV\""
       - uses: "actions/cache@v4"
         with:
           path: "backend/.m2/repository/"
           key: "backend-${{ hashFiles('backend/pom.xml') }}"
+          restore-keys: "backend-"
       - run: "apt-get update -qq && apt-get install -y -qq postgresql-client > /dev/null"
         working-directory: "backend"
       - run: "PGPASSWORD=\"$POSTGRES_PASSWORD\" psql -h postgres -U app -d order -tAc \"select 1\""
@@ -86,7 +90,7 @@ jobs:
   web:
     needs:
       - "changes"
-    if: "${{ always() && (github.event_name == 'push' || needs.changes.outputs.web == 'true') }}"
+    if: "${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.web == 'true') }}"
     runs-on: "ubuntu-latest"
     container:
       image: "node:26"
@@ -97,18 +101,46 @@ jobs:
         with:
           ref: "${{ github.event.pull_request.head.sha || github.sha }}"
           lfs: false
+          persist-credentials: false
       - name: "변수 설정"
         run: "echo \"npm_config_cache=$GITHUB_WORKSPACE/frontend/web/.npm\" >> \"$GITHUB_ENV\""
       - uses: "actions/cache@v4"
         with:
           path: "frontend/web/.npm/"
           key: "web-${{ hashFiles('frontend/web/package-lock.json') }}"
+          restore-keys: "web-"
       - name: "setup"
         run: "npm ci --no-audit --no-fund"
         working-directory: "frontend/web"
       - name: "빌드·테스트"
         run: "npm test && npm run build"
         working-directory: "frontend/web"
+  tools:
+    needs:
+      - "changes"
+    if: "${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.tools == 'true') }}"
+    runs-on: "ubuntu-latest"
+    container:
+      image: "node:22"
+    steps:
+      - name: "git 준비"
+        run: "command -v git > /dev/null || (apt-get update -qq && apt-get install -y -qq git > /dev/null)"
+      - uses: "actions/checkout@v4"
+        with:
+          ref: "${{ github.event.pull_request.head.sha || github.sha }}"
+          lfs: false
+          persist-credentials: false
+      - name: "변수 설정"
+        run: "echo \"npm_config_cache=$GITHUB_WORKSPACE/.npm\" >> \"$GITHUB_ENV\""
+      - uses: "actions/cache@v4"
+        with:
+          path: ".npm/"
+          key: "tools-${{ hashFiles('package-lock.json') }}"
+          restore-keys: "tools-"
+      - name: "setup"
+        run: "npm ci --no-audit --no-fund"
+      - name: "빌드·테스트"
+        run: "node --test test/*.test.cjs"
   test-isolation-backend:
     if: "${{ github.event_name == 'pull_request' }}"
     runs-on: "ubuntu-latest"
@@ -123,7 +155,6 @@ jobs:
           POSTGRES_PASSWORD: "${{ secrets.DB_PASSWORD }}"
         options: "--health-cmd \"pg_isready\" --health-interval 5s --health-timeout 5s --health-retries 20"
     env:
-      POSTGRES_DB: "order"
       POSTGRES_USER: "app"
       POSTGRES_PASSWORD: "${{ secrets.DB_PASSWORD }}"
       BASE_REF: "${{ github.base_ref }}"
@@ -147,6 +178,7 @@ jobs:
         with:
           path: "backend/.m2/repository/"
           key: "backend-${{ hashFiles('backend/pom.xml') }}"
+          restore-keys: "backend-"
       - run: "apt-get update -qq && apt-get install -y -qq postgresql-client > /dev/null"
       - run: "PGPASSWORD=\"$POSTGRES_PASSWORD\" psql -h postgres -U app -d order -tAc \"select 1\""
       - name: "테스트 격리 검사"
@@ -178,19 +210,54 @@ jobs:
         with:
           path: "frontend/web/.npm/"
           key: "web-${{ hashFiles('frontend/web/package-lock.json') }}"
+          restore-keys: "web-"
       - name: "setup"
         run: "npm ci --no-audit --no-fund"
         working-directory: "frontend/web"
       - name: "테스트 격리 검사"
         run: "node tools/tdd/check-test-isolation.cjs \"origin/$BASE_REF\" --profile web"
+  test-isolation-tools:
+    if: "${{ github.event_name == 'pull_request' }}"
+    runs-on: "ubuntu-latest"
+    container:
+      image: "node:22"
+    env:
+      BASE_REF: "${{ github.base_ref }}"
+    steps:
+      - name: "git 준비"
+        run: "command -v git > /dev/null || (apt-get update -qq && apt-get install -y -qq git > /dev/null)"
+      - name: "node 준비"
+        run: "command -v node > /dev/null || (apt-get update -qq && apt-get install -y -qq nodejs > /dev/null)"
+      - uses: "actions/checkout@v4"
+        with:
+          ref: "${{ github.event.pull_request.head.sha }}"
+          fetch-depth: 0
+          lfs: false
+      - name: "Node 버전 확인"
+        run: "node -e \"process.exit(Number(process.versions.node.split('.')[0]) >= 18 ? 0 : 1)\" || { echo \"ERROR - 격리 검사는 Node 18 이상이 필요합니다(지금 $(node --version)). tdd.config.json 의 profiles[].ci.isolationImage 로 Node 18+ 가 든 이미지를 주세요\"; exit 1; }"
+      - run: "git config --global --add safe.directory \"$GITHUB_WORKSPACE\""
+      - run: "git fetch -q origin \"$BASE_REF\""
+      - name: "변수 설정"
+        run: "echo \"npm_config_cache=$GITHUB_WORKSPACE/.npm\" >> \"$GITHUB_ENV\""
+      - uses: "actions/cache/restore@v4"
+        with:
+          path: ".npm/"
+          key: "tools-${{ hashFiles('package-lock.json') }}"
+          restore-keys: "tools-"
+      - name: "setup"
+        run: "npm ci --no-audit --no-fund"
+      - name: "테스트 격리 검사"
+        run: "node tools/tdd/check-test-isolation.cjs \"origin/$BASE_REF\" --profile tools"
   team-tdd:
     if: "${{ always() }}"
     needs:
       - "changes"
       - "backend"
       - "web"
+      - "tools"
       - "test-isolation-backend"
       - "test-isolation-web"
+      - "test-isolation-tools"
     runs-on: "ubuntu-latest"
     steps:
       - name: "결과 확인"
