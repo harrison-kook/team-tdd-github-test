@@ -1,0 +1,105 @@
+# GitHub Actions - team-tdd 표준으로 생성했다(gen-github-actions). 프로필·명령은 tdd.config.json 에 있다.
+# PR: 바뀐 프로필의 빌드·테스트 + 프로필별 테스트 격리 검사 + 결과 모음(team-tdd). 기본 브랜치 push: 모든 빌드·테스트.
+# 손으로 더할 작업은 다른 워크플로 파일에 둔다. 작업별 services·variables·스크립트 앞뒤는 tdd.config.json 의 profiles[].ci 로 준다(재생성해도 남는다).
+# 브랜치 보호의 필수 체크는 team-tdd 하나로 지정한다.
+name: "team-tdd"
+on:
+  pull_request: {}
+  push:
+    branches:
+      - "main"
+permissions:
+  contents: "read"
+concurrency:
+  group: "team-tdd-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: true
+env:
+  GIT_LFS_SKIP_SMUDGE: "1"
+jobs:
+  changes:
+    if: "${{ github.event_name == 'pull_request' }}"
+    runs-on: "ubuntu-latest"
+    outputs:
+      web: "${{ steps.changes.outputs.web }}"
+    steps:
+      - uses: "actions/checkout@v4"
+        with:
+          ref: "${{ github.event.pull_request.head.sha }}"
+          fetch-depth: 0
+          lfs: false
+      - id: "changes"
+        name: "바뀐 프로필"
+        env:
+          BASE_REF: "${{ github.base_ref }}"
+          TDD_CHANGE_PATHS: "{\"web\":[\"frontend/web/**/*\",\"tdd.config.json\",\".github/workflows/team-tdd.yml\",\"frontend/web/package-lock.json\"]}"
+        run: "node tools/tdd/changed-profiles.cjs \"origin/$BASE_REF\""
+  web:
+    needs:
+      - "changes"
+    if: "${{ always() && (github.event_name == 'push' || needs.changes.outputs.web == 'true') }}"
+    runs-on: "ubuntu-latest"
+    container:
+      image: "node:26"
+    steps:
+      - name: "git 준비"
+        run: "command -v git > /dev/null || (apt-get update -qq && apt-get install -y -qq git > /dev/null)"
+      - uses: "actions/checkout@v4"
+        with:
+          ref: "${{ github.event.pull_request.head.sha || github.sha }}"
+          lfs: false
+      - name: "변수 설정"
+        run: "echo \"npm_config_cache=$GITHUB_WORKSPACE/frontend/web/.npm\" >> \"$GITHUB_ENV\""
+      - uses: "actions/cache@v4"
+        with:
+          path: "frontend/web/.npm/"
+          key: "web-${{ hashFiles('frontend/web/package-lock.json') }}"
+      - name: "setup"
+        run: "npm ci --no-audit --no-fund"
+        working-directory: "frontend/web"
+      - name: "빌드·테스트"
+        run: "npm test && npm run build"
+        working-directory: "frontend/web"
+  test-isolation-web:
+    if: "${{ github.event_name == 'pull_request' }}"
+    runs-on: "ubuntu-latest"
+    container:
+      image: "node:26"
+    env:
+      BASE_REF: "${{ github.base_ref }}"
+    steps:
+      - name: "git 준비"
+        run: "command -v git > /dev/null || (apt-get update -qq && apt-get install -y -qq git > /dev/null)"
+      - name: "node 준비"
+        run: "command -v node > /dev/null || (apt-get update -qq && apt-get install -y -qq nodejs > /dev/null)"
+      - uses: "actions/checkout@v4"
+        with:
+          ref: "${{ github.event.pull_request.head.sha }}"
+          fetch-depth: 0
+          lfs: false
+      - name: "Node 버전 확인"
+        run: "node -e \"process.exit(Number(process.versions.node.split('.')[0]) >= 18 ? 0 : 1)\" || { echo \"ERROR - 격리 검사는 Node 18 이상이 필요합니다(지금 $(node --version)). tdd.config.json 의 profiles[].ci.isolationImage 로 Node 18+ 가 든 이미지를 주세요\"; exit 1; }"
+      - run: "git config --global --add safe.directory \"$GITHUB_WORKSPACE\""
+      - run: "git fetch -q origin \"$BASE_REF\""
+      - name: "변수 설정"
+        run: "echo \"npm_config_cache=$GITHUB_WORKSPACE/frontend/web/.npm\" >> \"$GITHUB_ENV\""
+      - uses: "actions/cache/restore@v4"
+        with:
+          path: "frontend/web/.npm/"
+          key: "web-${{ hashFiles('frontend/web/package-lock.json') }}"
+      - name: "setup"
+        run: "npm ci --no-audit --no-fund"
+        working-directory: "frontend/web"
+      - name: "테스트 격리 검사"
+        run: "node tools/tdd/check-test-isolation.cjs \"origin/$BASE_REF\" --profile web"
+  team-tdd:
+    if: "${{ always() }}"
+    needs:
+      - "changes"
+      - "web"
+      - "test-isolation-web"
+    runs-on: "ubuntu-latest"
+    steps:
+      - name: "결과 확인"
+        env:
+          NEEDS: "${{ toJSON(needs) }}"
+        run: "node -e \"const n = JSON.parse(process.env.NEEDS); const bad = Object.entries(n).filter(([, v]) => v.result === 'failure' || v.result === 'cancelled'); for (const [k, v] of bad) console.log('::error::' + k + ' ' + v.result); process.exit(bad.length ? 1 : 0)\""

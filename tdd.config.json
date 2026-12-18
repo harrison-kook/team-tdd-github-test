@@ -1,0 +1,33 @@
+{
+  "platform": "github",
+  "profiles": [
+    {
+      "name": "web",
+      "preset": "js-vitest",
+      "dir": "frontend/web",
+      "main": [
+        "frontend/web/src/**"
+      ],
+      "test": [
+        "frontend/web/**/*.test.{js,jsx,ts,tsx,mjs,cjs,vue}",
+        "frontend/web/**/*.spec.{js,jsx,ts,tsx}",
+        "frontend/web/**/__tests__/**",
+        "frontend/web/tests/**"
+      ],
+      "redInclude": [
+        "frontend/web/**/*.test.*",
+        "frontend/web/**/*.spec.*"
+      ],
+      "testCommand": "npm test",
+      "buildCommand": "npm test && npm run build",
+      "red": "npx vitest run {each:{file}}",
+      "run": "npm run dev",
+      "isolation": {
+        "requirePaths": [
+          "node_modules"
+        ]
+      },
+      "ciImage": "node:26"
+    }
+  ]
+}
