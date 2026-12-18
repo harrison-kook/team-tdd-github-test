@@ -2,6 +2,45 @@
   "platform": "github",
   "profiles": [
     {
+      "name": "backend",
+      "preset": "java-maven",
+      "dir": "backend",
+      "main": [
+        "backend/src/main/**"
+      ],
+      "test": [
+        "backend/src/test/**"
+      ],
+      "classRoots": [
+        "backend/src/test/java/"
+      ],
+      "redInclude": [
+        "backend/**/*Test.java",
+        "backend/**/*Tests.java"
+      ],
+      "testCommand": "mvn -q test",
+      "buildCommand": "mvn -q verify",
+      "compile": "mvn -q test-compile",
+      "clean": "mvn -q clean",
+      "red": "mvn -q test -Dsurefire.failIfNoSpecifiedTests=false -Dtest={join:,:{name}}",
+      "run": "mvn spring-boot:run",
+      "ciImage": "maven:3.9-eclipse-temurin-17",
+      "ci": {
+        "services": [
+          "postgres:16"
+        ],
+        "variables": {
+          "POSTGRES_DB": "order",
+          "POSTGRES_USER": "app",
+          "POSTGRES_PASSWORD": "$DB_PASSWORD"
+        },
+        "scriptBefore": [
+          "apt-get update -qq && apt-get install -y -qq postgresql-client > /dev/null",
+          "PGPASSWORD=\"$POSTGRES_PASSWORD\" psql -h postgres -U app -d order -tAc \"select 1\""
+        ]
+      }
+    },
+    {
       "name": "web",
       "preset": "js-vitest",
       "dir": "frontend/web",
