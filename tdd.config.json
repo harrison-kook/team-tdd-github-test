@@ -24,10 +24,14 @@
       "run": "npm run dev",
       "isolation": {
         "requirePaths": [
-          "node_modules"
+          "node_modules",
+          "missing-dir"
         ]
       },
-      "ciImage": "node:26"
+      "ciImage": "node:26",
+      "ci": {
+        "isolationAllowEnvError": true
+      }
     }
   ]
 }

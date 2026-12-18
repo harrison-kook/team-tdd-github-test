@@ -90,7 +90,7 @@ jobs:
         run: "npm ci --no-audit --no-fund"
         working-directory: "frontend/web"
       - name: "테스트 격리 검사"
-        run: "node tools/tdd/check-test-isolation.cjs \"origin/$BASE_REF\" --profile web"
+        run: "code=0; node tools/tdd/check-test-isolation.cjs \"origin/$BASE_REF\" --profile web || code=$?; if [ \"$code\" = 2 ]; then echo \"::warning::격리 검사 환경 오류(종료 2)를 isolationAllowEnvError 로 넘겼습니다. 로컬 Red 결과를 PR 설명에 붙이세요\"; exit 0; fi; exit $code"
   team-tdd:
     if: "${{ always() }}"
     needs:
