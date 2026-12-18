@@ -20,6 +20,7 @@ jobs:
     if: "${{ github.event_name == 'pull_request' }}"
     runs-on: "ubuntu-latest"
     outputs:
+      backend: "${{ steps.changes.outputs.backend }}"
       web: "${{ steps.changes.outputs.web }}"
     steps:
       - uses: "actions/checkout@v4"
@@ -31,8 +32,57 @@ jobs:
         name: "바뀐 프로필"
         env:
           BASE_REF: "${{ github.base_ref }}"
-          TDD_CHANGE_PATHS: "{\"web\":[\"frontend/web/**/*\",\"tdd.config.json\",\".github/workflows/team-tdd.yml\",\"frontend/web/package-lock.json\"]}"
+          TDD_CHANGE_PATHS: "{\"backend\":[\"backend/**/*\",\"tdd.config.json\",\".github/workflows/team-tdd.yml\",\"backend/pom.xml\"],\"web\":[\"frontend/web/**/*\",\"tdd.config.json\",\".github/workflows/team-tdd.yml\",\"frontend/web/package-lock.json\"]}"
         run: "node tools/tdd/changed-profiles.cjs \"origin/$BASE_REF\""
+  backend:
+    needs:
+      - "changes"
+    if: "${{ always() && (github.event_name == 'push' || needs.changes.outputs.backend == 'true') }}"
+    runs-on: "ubuntu-latest"
+    container:
+      image: "maven:3.9-eclipse-temurin-17"
+    services:
+      postgres:
+        image: "postgres:16"
+        env:
+          POSTGRES_DB: "order"
+          POSTGRES_USER: "app"
+          POSTGRES_PASSWORD: "${{ secrets.DB_PASSWORD }}"
+        options: "--health-cmd \"pg_isready\" --health-interval 5s --health-timeout 5s --health-retries 20"
+    env:
+      POSTGRES_DB: "order"
+      POSTGRES_USER: "app"
+      POSTGRES_PASSWORD: "${{ secrets.DB_PASSWORD }}"
+    steps:
+      - name: "git 준비"
+        run: "command -v git > /dev/null || (apt-get update -qq && apt-get install -y -qq git > /dev/null)"
+      - uses: "actions/checkout@v4"
+        with:
+          ref: "${{ github.event.pull_request.head.sha || github.sha }}"
+          lfs: false
+      - name: "변수 설정"
+        run: "echo \"MAVEN_OPTS=-Dmaven.repo.local=$GITHUB_WORKSPACE/backend/.m2/repository\" >> \"$GITHUB_ENV\""
+      - uses: "actions/cache@v4"
+        with:
+          path: "backend/.m2/repository/"
+          key: "backend-${{ hashFiles('backend/pom.xml') }}"
+      - run: "apt-get update -qq && apt-get install -y -qq postgresql-client > /dev/null"
+        working-directory: "backend"
+      - run: "PGPASSWORD=\"$POSTGRES_PASSWORD\" psql -h postgres -U app -d order -tAc \"select 1\""
+        working-directory: "backend"
+      - name: "빌드·테스트"
+        run: "mvn -q verify"
+        working-directory: "backend"
+      - name: "테스트 결과 모으기"
+        if: "${{ always() }}"
+        run: "mkdir -p .junit\ni=0\nfor f in backend/target/surefire-reports/TEST-*.xml; do\n  [ -e \"$f\" ] || continue\n  i=$((i+1))\n  cp \"$f\" \".junit/backend-$i.xml\"\ndone"
+      - name: "테스트 결과 올리기"
+        if: "${{ always() }}"
+        uses: "actions/upload-artifact@v4"
+        with:
+          name: "junit-backend"
+          path: ".junit/"
+          if-no-files-found: "ignore"
   web:
     needs:
       - "changes"
@@ -59,6 +109,48 @@ jobs:
       - name: "빌드·테스트"
         run: "npm test && npm run build"
         working-directory: "frontend/web"
+  test-isolation-backend:
+    if: "${{ github.event_name == 'pull_request' }}"
+    runs-on: "ubuntu-latest"
+    container:
+      image: "maven:3.9-eclipse-temurin-17"
+    services:
+      postgres:
+        image: "postgres:16"
+        env:
+          POSTGRES_DB: "order"
+          POSTGRES_USER: "app"
+          POSTGRES_PASSWORD: "${{ secrets.DB_PASSWORD }}"
+        options: "--health-cmd \"pg_isready\" --health-interval 5s --health-timeout 5s --health-retries 20"
+    env:
+      POSTGRES_DB: "order"
+      POSTGRES_USER: "app"
+      POSTGRES_PASSWORD: "${{ secrets.DB_PASSWORD }}"
+      BASE_REF: "${{ github.base_ref }}"
+    steps:
+      - name: "git 준비"
+        run: "command -v git > /dev/null || (apt-get update -qq && apt-get install -y -qq git > /dev/null)"
+      - name: "node 준비"
+        run: "command -v node > /dev/null || (apt-get update -qq && apt-get install -y -qq nodejs > /dev/null)"
+      - uses: "actions/checkout@v4"
+        with:
+          ref: "${{ github.event.pull_request.head.sha }}"
+          fetch-depth: 0
+          lfs: false
+      - name: "Node 버전 확인"
+        run: "node -e \"process.exit(Number(process.versions.node.split('.')[0]) >= 18 ? 0 : 1)\" || { echo \"ERROR - 격리 검사는 Node 18 이상이 필요합니다(지금 $(node --version)). tdd.config.json 의 profiles[].ci.isolationImage 로 Node 18+ 가 든 이미지를 주세요\"; exit 1; }"
+      - run: "git config --global --add safe.directory \"$GITHUB_WORKSPACE\""
+      - run: "git fetch -q origin \"$BASE_REF\""
+      - name: "변수 설정"
+        run: "echo \"MAVEN_OPTS=-Dmaven.repo.local=$GITHUB_WORKSPACE/backend/.m2/repository\" >> \"$GITHUB_ENV\""
+      - uses: "actions/cache/restore@v4"
+        with:
+          path: "backend/.m2/repository/"
+          key: "backend-${{ hashFiles('backend/pom.xml') }}"
+      - run: "apt-get update -qq && apt-get install -y -qq postgresql-client > /dev/null"
+      - run: "PGPASSWORD=\"$POSTGRES_PASSWORD\" psql -h postgres -U app -d order -tAc \"select 1\""
+      - name: "테스트 격리 검사"
+        run: "node tools/tdd/check-test-isolation.cjs \"origin/$BASE_REF\" --profile backend"
   test-isolation-web:
     if: "${{ github.event_name == 'pull_request' }}"
     runs-on: "ubuntu-latest"
@@ -95,7 +187,9 @@ jobs:
     if: "${{ always() }}"
     needs:
       - "changes"
+      - "backend"
       - "web"
+      - "test-isolation-backend"
       - "test-isolation-web"
     runs-on: "ubuntu-latest"
     steps:
