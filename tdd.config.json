@@ -24,8 +24,7 @@
       "run": "npm run dev",
       "isolation": {
         "requirePaths": [
-          "node_modules",
-          "missing-dir"
+          "node_modules"
         ]
       },
       "ciImage": "node:26",
