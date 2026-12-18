@@ -1,0 +1,29 @@
+# 개인 파일
+local/
+.env
+.env.*
+
+# 빌드 산출물·의존성
+build/
+.gradle/
+.gradle-home/
+target/
+.m2/
+bin/
+obj/
+.nuget/
+node_modules/
+dist/
+.npm/
+__pycache__/
+.venv/
+.pytest_cache/
+.pip-cache/
+.dart_tool/
+.pub-cache/
+.junit/
+
+# IDE
+.idea/
+.vscode/
+*.iml
